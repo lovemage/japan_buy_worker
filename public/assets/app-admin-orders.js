@@ -2,6 +2,7 @@ import { applyProductImageFallback, withProductImageFallback } from "./image-fal
 import { calculateAdminFormTotals } from "./admin-totals.js";
 import { showError, hideError } from "./app-admin.js";
 import { handleUnauthorized } from "./session-guard.js";
+import { groupStatsRows, formatStatsText, hasVariantBreakdown, NO_VARIANT_LABEL } from "./order-stats.js";
 
 function formatCurrency(value) {
   if (value === null || value === undefined || Number.isNaN(Number(value))) return "-";
@@ -674,125 +675,140 @@ function renderLoadMore() {
   });
 }
 
-const STATS_STORAGE_KEY = "vovosnap_order_stats";
+const STATS_PREFS_KEY = "vovosnap_order_stats_prefs";
 
+// 統計只看「還沒出貨」的訂單最常用，預設勾這幾個
 const STATS_STATUS_OPTIONS = [
-  { value: "all", label: "全部訂單" },
-  { value: "pending", label: "待處理" },
-  { value: "paid", label: "已付款" },
-  { value: "preparing", label: "待出貨" },
-  { value: "ordered", label: "已下單" },
-  { value: "shipped", label: "已出貨" },
-  { value: "completed", label: "已完成" },
-  { value: "cancelled", label: "已取消" },
+  { value: "pending", label: "待處理", defaultOn: true },
+  { value: "paid", label: "已付款", defaultOn: true },
+  { value: "preparing", label: "待出貨", defaultOn: true },
+  { value: "ordered", label: "已下單", defaultOn: true },
+  { value: "shipped", label: "已出貨", defaultOn: false },
+  { value: "completed", label: "已完成", defaultOn: false },
 ];
 
-function computeStats(statusFilter) {
-  const forms = statusFilter === "all" ? allForms : allForms.filter((f) => f.status === statusFilter);
-  const counts = new Map();
-  for (const form of forms) {
-    if (!Array.isArray(form.items)) continue;
-    for (const item of form.items) {
-      const name = item.productNameSnapshot || "未知商品";
-      const qty = Number(item.quantity) || 1;
-      const current = counts.get(name) || { name, qty: 0, imageUrl: "", code: "" };
-      current.qty += qty;
-      if (!current.imageUrl) current.imageUrl = item.selectedImageUrl || item.imageUrl || "";
-      if (!current.code) current.code = item.code || "";
-      counts.set(name, current);
-    }
-  }
-  return Array.from(counts.values()).sort((a, b) => b.qty - a.qty);
-}
+let lastStatsProducts = [];
 
-function formatStatsText(stats) {
-  return stats.map((entry) => {
-    const item = normalizeStatsEntry(entry);
-    return `${item.name} x ${item.qty}`;
-  }).join("\n");
-}
-
-function normalizeStatsEntry(entry) {
-  if (Array.isArray(entry)) {
-    return { name: entry[0] || "未知商品", qty: Number(entry[1] || 0), imageUrl: "", code: "" };
-  }
-  return {
-    name: entry?.name || "未知商品",
-    qty: Number(entry?.qty || 0),
-    imageUrl: entry?.imageUrl || "",
-    code: entry?.code || "",
+function loadStatsPrefs() {
+  const fallback = {
+    statuses: STATS_STATUS_OPTIONS.filter((o) => o.defaultOn).map((o) => o.value),
+    pendingItemsOnly: false,
   };
+  try {
+    const raw = JSON.parse(localStorage.getItem(STATS_PREFS_KEY) || "null");
+    if (!raw || !Array.isArray(raw.statuses)) return fallback;
+    const valid = raw.statuses.filter((s) => STATS_STATUS_OPTIONS.some((o) => o.value === s));
+    return { statuses: valid.length ? valid : fallback.statuses, pendingItemsOnly: raw.pendingItemsOnly === true };
+  } catch {
+    return fallback;
+  }
+}
+
+function readStatsForm() {
+  const statuses = Array.from(document.querySelectorAll(".js-stats-status:checked")).map((el) => el.value);
+  const pendingItemsOnly = !!document.getElementById("stats-pending-items-only")?.checked;
+  return { statuses, pendingItemsOnly };
 }
 
 function renderStatsPanel() {
   const wrapper = document.getElementById("stats-content");
   if (!wrapper) return;
+  const prefs = loadStatsPrefs();
 
-  let cached = null;
-  try {
-    const raw = localStorage.getItem(STATS_STORAGE_KEY);
-    if (raw) cached = JSON.parse(raw);
-  } catch {}
-
-  const statusOpts = STATS_STATUS_OPTIONS.map((o) => {
-    return `<option value="${o.value}"${o.value === "all" ? " selected" : ""}>${o.label}</option>`;
+  const statusChecks = STATS_STATUS_OPTIONS.map((o) => {
+    const checked = prefs.statuses.includes(o.value) ? " checked" : "";
+    return `<label class="stats-check"><input type="checkbox" class="js-stats-status" value="${o.value}"${checked} /><span>${o.label}</span></label>`;
   }).join("");
-
-  const statsHtml = cached ? buildStatsHtml(cached.data) : `<p class="meta">尚未統計，請點擊按鈕開始統計。</p>`;
 
   wrapper.innerHTML = `
     <div class="stats-helper">
-      <select id="stats-status-filter" class="stats-select">${statusOpts}</select>
+      <p class="stats-field-label">要統計的訂單狀態</p>
+      <div class="stats-checks">${statusChecks}</div>
+      <label class="stats-check stats-check-wide"><input type="checkbox" id="stats-pending-items-only"${prefs.pendingItemsOnly ? " checked" : ""} /><span>只算品項狀態為「待處理」的商品（已標記完成的不算）</span></label>
       <div class="stats-actions">
         <button class="button primary" id="btn-run-stats">統計</button>
-        <button class="button secondary" id="btn-copy-stats" ${cached ? "" : "disabled"}>複製</button>
+        <button class="button secondary" id="btn-copy-stats" disabled>複製叫貨清單</button>
       </div>
-      <div id="stats-result">${statsHtml}</div>
+      <div id="stats-result"><p class="meta">勾選訂單狀態後按「統計」，會加總所有符合的訂單（不用先載入全部訂單）。</p></div>
     </div>
   `;
-  applyProductImageFallback(wrapper);
 
-  document.getElementById("btn-run-stats").addEventListener("click", () => {
-    const filter = document.getElementById("stats-status-filter").value;
-    const stats = computeStats(filter);
-    localStorage.setItem(STATS_STORAGE_KEY, JSON.stringify({ filter, data: stats }));
-    document.getElementById("stats-result").innerHTML = buildStatsHtml(stats);
-    applyProductImageFallback(document.getElementById("stats-result"));
-    const copyBtn = document.getElementById("btn-copy-stats");
-    if (copyBtn) copyBtn.disabled = false;
+  const runBtn = document.getElementById("btn-run-stats");
+  const copyBtn = document.getElementById("btn-copy-stats");
+  const resultEl = document.getElementById("stats-result");
+
+  runBtn.addEventListener("click", async () => {
+    const { statuses, pendingItemsOnly } = readStatsForm();
+    if (statuses.length === 0) {
+      resultEl.innerHTML = `<p class="meta">請至少勾選一種訂單狀態。</p>`;
+      return;
+    }
+    localStorage.setItem(STATS_PREFS_KEY, JSON.stringify({ statuses, pendingItemsOnly }));
+    runBtn.disabled = true;
+    runBtn.textContent = "統計中...";
+    copyBtn.disabled = true;
+    try {
+      const params = new URLSearchParams({ statuses: statuses.join(","), pendingItemsOnly: pendingItemsOnly ? "1" : "0" });
+      const res = await apiFetch(`/api/admin/requirements/stats?${params}`);
+      if (handleUnauthorized(res)) return;
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        resultEl.innerHTML = `<p class="meta">統計失敗：${escapeStatsHtml(body.error || res.status)}</p>`;
+        return;
+      }
+      lastStatsProducts = groupStatsRows(body.rows);
+      resultEl.innerHTML = buildStatsHtml(lastStatsProducts, body.orderCount);
+      applyProductImageFallback(resultEl);
+      copyBtn.disabled = lastStatsProducts.length === 0;
+    } catch {
+      resultEl.innerHTML = `<p class="meta">統計失敗，請檢查網路後再試一次。</p>`;
+    } finally {
+      runBtn.disabled = false;
+      runBtn.textContent = "統計";
+    }
   });
 
-  document.getElementById("btn-copy-stats").addEventListener("click", () => {
-    let cached;
-    try { cached = JSON.parse(localStorage.getItem(STATS_STORAGE_KEY)); } catch { return; }
-    if (!cached || !cached.data) return;
-    const text = formatStatsText(cached.data);
-    navigator.clipboard.writeText(text).then(() => {
-      const btn = document.getElementById("btn-copy-stats");
-      const orig = btn.textContent;
-      btn.textContent = "已複製！";
-      setTimeout(() => { btn.textContent = orig; }, 1500);
+  copyBtn.addEventListener("click", () => {
+    if (!lastStatsProducts.length) return;
+    navigator.clipboard.writeText(formatStatsText(lastStatsProducts)).then(() => {
+      const orig = copyBtn.textContent;
+      copyBtn.textContent = "已複製！";
+      setTimeout(() => { copyBtn.textContent = orig; }, 1500);
     });
   });
 }
 
-function buildStatsHtml(stats) {
-  if (!stats || stats.length === 0) return `<p class="meta">沒有任何商品資料。</p>`;
-  const entries = stats.map(normalizeStatsEntry);
-  const totalItems = entries.reduce((sum, item) => sum + item.qty, 0);
-  const rows = entries.map((item, i) => {
+function escapeStatsHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function buildStatsHtml(products, orderCount) {
+  if (!products || products.length === 0) return `<p class="meta">沒有符合條件的商品。</p>`;
+  const totalItems = products.reduce((sum, item) => sum + item.qty, 0);
+  const rows = products.map((item, i) => {
+    const name = escapeStatsHtml(item.name);
     const imageUrl = withProductImageFallback(item.imageUrl);
     const detailUrl = productDetailUrl(item.code);
-    const imageHtml = `<img class="stats-thumb" src="${imageUrl}" alt="${item.name}" data-fallback="product" />`;
+    const imageHtml = `<img class="stats-thumb" src="${escapeStatsHtml(imageUrl)}" alt="${name}" data-fallback="product" />`;
     const nameHtml = detailUrl
-      ? `<a class="stats-product-link" href="${detailUrl}">${imageHtml}<span>${item.name}</span></a>`
-      : `<span class="stats-product-link">${imageHtml}<span>${item.name}</span></span>`;
-    return `<tr><td class="stats-rank">${i + 1}</td><td class="stats-product-cell">${nameHtml}</td><td class="stats-qty">x ${item.qty}</td></tr>`;
+      ? `<a class="stats-product-link" href="${detailUrl}">${imageHtml}<span>${name}</span></a>`
+      : `<span class="stats-product-link">${imageHtml}<span>${name}</span></span>`;
+    const productRow = `<tr class="stats-product-row"><td class="stats-rank">${i + 1}</td><td class="stats-product-cell">${nameHtml}</td><td class="stats-qty">x ${item.qty}</td></tr>`;
+    if (!hasVariantBreakdown(item)) return productRow;
+    const variantRows = item.variants.map((v) => {
+      const label = v.name ? escapeStatsHtml(v.name) : `<span class="stats-variant-empty">${NO_VARIANT_LABEL}</span>`;
+      return `<tr class="stats-variant-row"><td></td><td class="stats-variant-name">${label}</td><td class="stats-variant-qty">x ${v.qty}</td></tr>`;
+    }).join("");
+    return productRow + variantRows;
   }).join("");
   return `
-    <p class="stats-summary">共 <strong>${entries.length}</strong> 種商品，合計 <strong>${totalItems}</strong> 件</p>
+    <p class="stats-summary">共 <strong>${Number(orderCount) || 0}</strong> 筆訂單、<strong>${products.length}</strong> 種商品，合計 <strong>${totalItems}</strong> 件</p>
     <table class="stats-table">
-      <thead><tr><th>#</th><th>商品名稱</th><th>數量</th></tr></thead>
+      <thead><tr><th>#</th><th>商品名稱／規格</th><th>數量</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
   `;

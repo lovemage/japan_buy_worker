@@ -1830,20 +1830,6 @@
   margin-bottom: 16px;
 }
 
-.stats-select {
-  display: block;
-  width: 100%;
-  padding: 10px 12px;
-  border-radius: 8px;
-  border: 1px solid rgba(0,0,0,0.12);
-  font-size: 14px;
-  font-family: inherit;
-  background: #fff;
-  color: var(--admin-text);
-  margin-bottom: 12px;
-  box-sizing: border-box;
-}
-
 .stats-summary {
   font-size: 14px;
   margin-bottom: 12px;
@@ -1904,6 +1890,74 @@
 .stats-qty {
   font-weight: 600;
   white-space: nowrap;
+}
+
+.stats-field-label {
+  font-size: 12px;
+  color: var(--admin-text-secondary);
+  margin: 0 0 8px;
+}
+
+.stats-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+}
+
+.stats-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  color: var(--admin-text);
+  cursor: pointer;
+}
+
+.stats-check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--admin-active);
+}
+
+.stats-check-wide {
+  display: flex;
+  align-items: flex-start;
+  font-size: 13px;
+  color: var(--admin-text-secondary);
+  margin-bottom: 14px;
+  line-height: 1.4;
+}
+
+.stats-check-wide input {
+  margin-top: 1px;
+  flex: 0 0 16px;
+}
+
+.stats-table .stats-variant-row td {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: 13px;
+  border-bottom-color: var(--admin-border-light);
+}
+
+.stats-variant-name {
+  padding-left: 64px !important;
+  color: var(--admin-text-secondary);
+}
+
+.stats-variant-empty {
+  color: var(--admin-text-muted);
+}
+
+.stats-variant-qty {
+  white-space: nowrap;
+  color: var(--admin-text-secondary);
+}
+
+.stats-product-row td {
+  border-top: 1px solid var(--admin-border);
 }
 
 .admin-form-header {

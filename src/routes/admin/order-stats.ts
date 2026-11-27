@@ -1,0 +1,87 @@
+import type { RequestContext } from "../../context";
+
+// 統計小幫手：直接從資料庫加總整間店的訂單品項，不受訂單列表分頁影響。
+// 已合併的訂單（merged）品項已搬到主單，所以不算；已取消的品項也不算。
+const STATS_ORDER_STATUSES = ["pending", "paid", "preparing", "ordered", "shipped", "completed", "cancelled"] as const;
+
+type StatsRow = {
+  name: string;
+  variant: string;
+  qty: number;
+  image_url: string | null;
+  code: string | null;
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+export function parseStatsStatuses(raw: string | null): string[] {
+  const allowed = new Set<string>(STATS_ORDER_STATUSES);
+  const picked = String(raw || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => allowed.has(s));
+  return Array.from(new Set(picked));
+}
+
+export async function handleAdminOrderStats(request: Request, ctx: RequestContext): Promise<Response> {
+  if (request.method !== "GET") {
+    return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405);
+  }
+  const url = new URL(request.url);
+  const statuses = parseStatsStatuses(url.searchParams.get("statuses"));
+  if (statuses.length === 0) {
+    return jsonResponse({ ok: false, error: "請至少選擇一種訂單狀態" }, 400);
+  }
+  const pendingItemsOnly = url.searchParams.get("pendingItemsOnly") === "1";
+
+  const result = await ctx.db
+    .prepare(
+      `
+SELECT
+  ri.product_name_snapshot AS name,
+  COALESCE(NULLIF(TRIM(ri.desired_size), ''), NULLIF(TRIM(ri.desired_color), ''), '') AS variant,
+  SUM(ri.quantity) AS qty,
+  MAX(ri.selected_image_url) AS image_url,
+  MAX(p.source_product_code) AS code
+FROM requirement_items ri
+JOIN requirement_forms f ON f.id = ri.requirement_form_id
+LEFT JOIN products p ON p.id = ri.product_id
+WHERE f.store_id = ?
+  AND f.status IN (SELECT value FROM json_each(?))
+  AND ri.status != 'cancelled'
+  AND (? = 0 OR ri.status = 'pending')
+GROUP BY ri.product_name_snapshot, variant
+`
+    )
+    .bind(ctx.storeId, JSON.stringify(statuses), pendingItemsOnly ? 1 : 0)
+    .all<StatsRow>();
+
+  const rows = (Array.isArray(result?.results) ? result.results : []).map((row) => ({
+    name: row.name,
+    variant: row.variant || "",
+    qty: Number(row.qty) || 0,
+    imageUrl: row.image_url || "",
+    code: row.code || "",
+  }));
+
+  const countResult = await ctx.db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM requirement_forms
+       WHERE store_id = ? AND status IN (SELECT value FROM json_each(?))`
+    )
+    .bind(ctx.storeId, JSON.stringify(statuses))
+    .first<{ n: number }>();
+
+  return jsonResponse({
+    ok: true,
+    statuses,
+    pendingItemsOnly,
+    orderCount: Number(countResult?.n) || 0,
+    rows,
+  });
+}

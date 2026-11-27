@@ -4,6 +4,7 @@
 import { isStoreOwnerAuthorized, handleStoreLogout, handleAdminLogin } from "./routes/admin/auth";
 import { handleAdminCrawl } from "./routes/admin/crawl";
 import { handleAdminRequirements } from "./routes/admin/requirements";
+import { handleAdminOrderStats } from "./routes/admin/order-stats";
 import {
   handleMergeCandidates,
   handleOrderMerge,
@@ -685,6 +686,10 @@ export async function routeTenantRequest(
   if (subPath === "/api/admin/requirements") {
     if (!isOwner) return json({ ok: false, error: "Unauthorized" }, 401);
     return handleAdminRequirements(request, ctx);
+  }
+  if (subPath === "/api/admin/requirements/stats") {
+    if (!isOwner) return json({ ok: false, error: "Unauthorized" }, 401);
+    return handleAdminOrderStats(request, ctx);
   }
   if (subPath === "/api/admin/merge-candidates") {
     if (!isOwner) return json({ ok: false, error: "Unauthorized" }, 401);
