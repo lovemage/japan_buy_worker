@@ -1956,6 +1956,18 @@
   color: var(--admin-text-secondary);
 }
 
+.stats-mark {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--admin-border);
+}
+
+.stats-mark .meta {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .stats-product-row td {
   border-top: 1px solid var(--admin-border);
 }

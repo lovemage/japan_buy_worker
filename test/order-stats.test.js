@@ -55,3 +55,18 @@ test("stats API aggregates across all orders server-side, excluding merged and c
   assert.ok(ui.includes("/api/admin/requirements/stats"), "UI must use the server-side stats API, not loaded pages");
   assert.ok(!ui.includes("allForms.filter((f) => f.status === statusFilter)"));
 });
+
+test("mark-ordered only touches pending items counted in the last stats run", () => {
+  const route = read("../src/routes/admin/order-stats.ts");
+  const ui = read("../public/assets/app-admin-orders.js");
+  assert.ok(route.includes('request.method === "POST"'));
+  assert.ok(route.includes("MAX(ri.id) AS max_item_id"), "stats must return the item id cutoff");
+  const update = route.slice(route.indexOf("UPDATE requirement_items"));
+  assert.ok(update.includes("SET status = 'processed'"));
+  assert.ok(update.includes("WHERE status = 'pending'"), "never re-mark cancelled items");
+  assert.ok(update.includes("AND id <= ?"), "items added after the stats run must stay pending");
+  assert.ok(update.includes("store_id = ?"), "must be scoped to the store");
+  assert.ok(ui.includes("標記已叫貨"));
+  assert.ok(ui.includes("window.confirm("), "marking must be confirmed");
+  assert.ok(ui.includes("pendingItemsOnly && totalQty > 0"), "button only enabled after a pending-only stats run");
+});

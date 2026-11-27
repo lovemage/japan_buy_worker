@@ -688,6 +688,7 @@ const STATS_STATUS_OPTIONS = [
 ];
 
 let lastStatsProducts = [];
+let lastStatsMeta = null;
 
 function loadStatsPrefs() {
   const fallback = {
@@ -730,14 +731,20 @@ function renderStatsPanel() {
         <button class="button secondary" id="btn-copy-stats" disabled>複製叫貨清單</button>
       </div>
       <div id="stats-result"><p class="meta">勾選訂單狀態後按「統計」，會加總所有符合的訂單（不用先載入全部訂單）。</p></div>
+      <div class="stats-mark">
+        <button class="button secondary" id="btn-mark-ordered" disabled>標記已叫貨</button>
+        <p class="meta" id="stats-mark-hint">叫完貨後按「標記已叫貨」，這次統計到的品項會改為「已完成」，下次只會算到追加的數量。需先勾選「只算品項狀態為待處理的商品」再統計。</p>
+      </div>
     </div>
   `;
 
   const runBtn = document.getElementById("btn-run-stats");
   const copyBtn = document.getElementById("btn-copy-stats");
   const resultEl = document.getElementById("stats-result");
+  const markBtn = document.getElementById("btn-mark-ordered");
+  const markHint = document.getElementById("stats-mark-hint");
 
-  runBtn.addEventListener("click", async () => {
+  const runStats = async () => {
     const { statuses, pendingItemsOnly } = readStatsForm();
     if (statuses.length === 0) {
       resultEl.innerHTML = `<p class="meta">請至少勾選一種訂單狀態。</p>`;
@@ -747,6 +754,8 @@ function renderStatsPanel() {
     runBtn.disabled = true;
     runBtn.textContent = "統計中...";
     copyBtn.disabled = true;
+    markBtn.disabled = true;
+    lastStatsMeta = null;
     try {
       const params = new URLSearchParams({ statuses: statuses.join(","), pendingItemsOnly: pendingItemsOnly ? "1" : "0" });
       const res = await apiFetch(`/api/admin/requirements/stats?${params}`);
@@ -757,16 +766,57 @@ function renderStatsPanel() {
         return;
       }
       lastStatsProducts = groupStatsRows(body.rows);
+      const totalQty = lastStatsProducts.reduce((sum, item) => sum + item.qty, 0);
+      lastStatsMeta = { statuses, pendingItemsOnly, maxItemId: Number(body.maxItemId) || 0, totalQty };
       resultEl.innerHTML = buildStatsHtml(lastStatsProducts, body.orderCount);
       applyProductImageFallback(resultEl);
       copyBtn.disabled = lastStatsProducts.length === 0;
+      markBtn.disabled = !(pendingItemsOnly && totalQty > 0 && lastStatsMeta.maxItemId > 0);
     } catch {
       resultEl.innerHTML = `<p class="meta">統計失敗，請檢查網路後再試一次。</p>`;
     } finally {
       runBtn.disabled = false;
       runBtn.textContent = "統計";
     }
+  };
+
+  // 條件一改，上次的統計結果就不能拿來標記
+  wrapper.querySelectorAll(".js-stats-status, #stats-pending-items-only").forEach((el) => {
+    el.addEventListener("change", () => { markBtn.disabled = true; });
   });
+
+  markBtn.addEventListener("click", async () => {
+    const meta = lastStatsMeta;
+    if (!meta || !meta.pendingItemsOnly || !meta.maxItemId) return;
+    const ok = window.confirm(`確定將這次統計的 ${meta.totalQty} 件商品標記為已叫貨？\n\n這些品項會改為「已完成」，下次統計只會算到之後追加的數量。統計之後才下的新訂單不會被標記。`);
+    if (!ok) return;
+    markBtn.disabled = true;
+    markBtn.textContent = "標記中...";
+    try {
+      const res = await apiFetch("/api/admin/requirements/stats", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ statuses: meta.statuses, maxItemId: meta.maxItemId }),
+      });
+      if (handleUnauthorized(res)) return;
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        markHint.textContent = `標記失敗：${body.error || res.status}`;
+        markBtn.disabled = false;
+        return;
+      }
+      await runStats();
+      markHint.textContent = `已將 ${body.updated} 筆品項標記為已叫貨。上方為目前尚未叫貨的數量。`;
+      refreshOrders();
+    } catch {
+      markHint.textContent = "標記失敗，請檢查網路後再試一次。";
+      markBtn.disabled = false;
+    } finally {
+      markBtn.textContent = "標記已叫貨";
+    }
+  });
+
+  runBtn.addEventListener("click", runStats);
 
   copyBtn.addEventListener("click", () => {
     if (!lastStatsProducts.length) return;

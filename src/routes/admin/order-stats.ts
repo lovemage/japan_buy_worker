@@ -10,6 +10,7 @@ type StatsRow = {
   qty: number;
   image_url: string | null;
   code: string | null;
+  max_item_id: number | null;
 };
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -29,6 +30,7 @@ export function parseStatsStatuses(raw: string | null): string[] {
 }
 
 export async function handleAdminOrderStats(request: Request, ctx: RequestContext): Promise<Response> {
+  if (request.method === "POST") return handleMarkOrdered(request, ctx);
   if (request.method !== "GET") {
     return jsonResponse({ ok: false, error: "Method Not Allowed" }, 405);
   }
@@ -47,7 +49,8 @@ SELECT
   COALESCE(NULLIF(TRIM(ri.desired_size), ''), NULLIF(TRIM(ri.desired_color), ''), '') AS variant,
   SUM(ri.quantity) AS qty,
   MAX(ri.selected_image_url) AS image_url,
-  MAX(p.source_product_code) AS code
+  MAX(p.source_product_code) AS code,
+  MAX(ri.id) AS max_item_id
 FROM requirement_items ri
 JOIN requirement_forms f ON f.id = ri.requirement_form_id
 LEFT JOIN products p ON p.id = ri.product_id
@@ -61,7 +64,10 @@ GROUP BY ri.product_name_snapshot, variant
     .bind(ctx.storeId, JSON.stringify(statuses), pendingItemsOnly ? 1 : 0)
     .all<StatsRow>();
 
-  const rows = (Array.isArray(result?.results) ? result.results : []).map((row) => ({
+  const rawRows = Array.isArray(result?.results) ? result.results : [];
+  // 標記已叫貨時只動到這次統計看得到的品項，統計後才進來的新單留給下次
+  const maxItemId = rawRows.reduce((max, row) => Math.max(max, Number(row.max_item_id) || 0), 0);
+  const rows = rawRows.map((row) => ({
     name: row.name,
     variant: row.variant || "",
     qty: Number(row.qty) || 0,
@@ -82,6 +88,44 @@ GROUP BY ri.product_name_snapshot, variant
     statuses,
     pendingItemsOnly,
     orderCount: Number(countResult?.n) || 0,
+    maxItemId,
     rows,
   });
+}
+
+// 「標記已叫貨」：把這次統計到、仍是待處理的品項一次改成已完成（processed）。
+// 只動 id <= maxItemId 的品項，避免把統計之後才下的新單一起標掉。
+async function handleMarkOrdered(request: Request, ctx: RequestContext): Promise<Response> {
+  let body: { statuses?: unknown; maxItemId?: unknown };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return jsonResponse({ ok: false, error: "Invalid JSON" }, 400);
+  }
+  const statuses = parseStatsStatuses(Array.isArray(body?.statuses) ? body.statuses.join(",") : "");
+  if (statuses.length === 0) {
+    return jsonResponse({ ok: false, error: "請至少選擇一種訂單狀態" }, 400);
+  }
+  const maxItemId = Number(body?.maxItemId);
+  if (!Number.isInteger(maxItemId) || maxItemId <= 0) {
+    return jsonResponse({ ok: false, error: "請先重新統計再標記" }, 400);
+  }
+
+  const result = await ctx.db
+    .prepare(
+      `
+UPDATE requirement_items
+SET status = 'processed'
+WHERE status = 'pending'
+  AND id <= ?
+  AND requirement_form_id IN (
+    SELECT id FROM requirement_forms
+    WHERE store_id = ? AND status IN (SELECT value FROM json_each(?))
+  )
+`
+    )
+    .bind(maxItemId, ctx.storeId, JSON.stringify(statuses))
+    .run();
+
+  return jsonResponse({ ok: true, updated: Number(result?.meta?.changes) || 0 });
 }
