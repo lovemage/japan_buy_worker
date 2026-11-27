@@ -693,13 +693,12 @@ let lastStatsMeta = null;
 function loadStatsPrefs() {
   const fallback = {
     statuses: STATS_STATUS_OPTIONS.filter((o) => o.defaultOn).map((o) => o.value),
-    pendingItemsOnly: false,
   };
   try {
     const raw = JSON.parse(localStorage.getItem(STATS_PREFS_KEY) || "null");
     if (!raw || !Array.isArray(raw.statuses)) return fallback;
     const valid = raw.statuses.filter((s) => STATS_STATUS_OPTIONS.some((o) => o.value === s));
-    return { statuses: valid.length ? valid : fallback.statuses, pendingItemsOnly: raw.pendingItemsOnly === true };
+    return { statuses: valid.length ? valid : fallback.statuses };
   } catch {
     return fallback;
   }
@@ -707,8 +706,7 @@ function loadStatsPrefs() {
 
 function readStatsForm() {
   const statuses = Array.from(document.querySelectorAll(".js-stats-status:checked")).map((el) => el.value);
-  const pendingItemsOnly = !!document.getElementById("stats-pending-items-only")?.checked;
-  return { statuses, pendingItemsOnly };
+  return { statuses };
 }
 
 function renderStatsPanel() {
@@ -725,7 +723,7 @@ function renderStatsPanel() {
     <div class="stats-helper">
       <p class="stats-field-label">要統計的訂單狀態</p>
       <div class="stats-checks">${statusChecks}</div>
-      <label class="stats-check stats-check-wide"><input type="checkbox" id="stats-pending-items-only"${prefs.pendingItemsOnly ? " checked" : ""} /><span>只算品項狀態為「待處理」的商品（已標記完成的不算）</span></label>
+      <p class="stats-scope-note">只統計品項狀態為「待處理」的商品，已標記完成（已叫貨）的不會重複計算。</p>
       <div class="stats-actions">
         <button class="button primary" id="btn-run-stats">統計</button>
         <button class="button secondary" id="btn-copy-stats" disabled>複製叫貨清單</button>
@@ -733,7 +731,7 @@ function renderStatsPanel() {
       <div id="stats-result"><p class="meta">勾選訂單狀態後按「統計」，會加總所有符合的訂單（不用先載入全部訂單）。</p></div>
       <div class="stats-mark">
         <button class="button secondary" id="btn-mark-ordered" disabled>標記已叫貨</button>
-        <p class="meta" id="stats-mark-hint">叫完貨後按「標記已叫貨」，這次統計到的品項會改為「已完成」，下次只會算到追加的數量。需先勾選「只算品項狀態為待處理的商品」再統計。</p>
+        <p class="meta" id="stats-mark-hint">叫完貨後按「標記已叫貨」，這次統計到的品項會改為「已完成」，下次只會算到追加的數量。</p>
       </div>
     </div>
   `;
@@ -745,19 +743,19 @@ function renderStatsPanel() {
   const markHint = document.getElementById("stats-mark-hint");
 
   const runStats = async () => {
-    const { statuses, pendingItemsOnly } = readStatsForm();
+    const { statuses } = readStatsForm();
     if (statuses.length === 0) {
       resultEl.innerHTML = `<p class="meta">請至少勾選一種訂單狀態。</p>`;
       return;
     }
-    localStorage.setItem(STATS_PREFS_KEY, JSON.stringify({ statuses, pendingItemsOnly }));
+    localStorage.setItem(STATS_PREFS_KEY, JSON.stringify({ statuses }));
     runBtn.disabled = true;
     runBtn.textContent = "統計中...";
     copyBtn.disabled = true;
     markBtn.disabled = true;
     lastStatsMeta = null;
     try {
-      const params = new URLSearchParams({ statuses: statuses.join(","), pendingItemsOnly: pendingItemsOnly ? "1" : "0" });
+      const params = new URLSearchParams({ statuses: statuses.join(",") });
       const res = await apiFetch(`/api/admin/requirements/stats?${params}`);
       if (handleUnauthorized(res)) return;
       const body = await res.json().catch(() => ({}));
@@ -767,11 +765,11 @@ function renderStatsPanel() {
       }
       lastStatsProducts = groupStatsRows(body.rows);
       const totalQty = lastStatsProducts.reduce((sum, item) => sum + item.qty, 0);
-      lastStatsMeta = { statuses, pendingItemsOnly, maxItemId: Number(body.maxItemId) || 0, totalQty };
+      lastStatsMeta = { statuses, maxItemId: Number(body.maxItemId) || 0, totalQty };
       resultEl.innerHTML = buildStatsHtml(lastStatsProducts, body.orderCount);
       applyProductImageFallback(resultEl);
       copyBtn.disabled = lastStatsProducts.length === 0;
-      markBtn.disabled = !(pendingItemsOnly && totalQty > 0 && lastStatsMeta.maxItemId > 0);
+      markBtn.disabled = !(totalQty > 0 && lastStatsMeta.maxItemId > 0);
     } catch {
       resultEl.innerHTML = `<p class="meta">統計失敗，請檢查網路後再試一次。</p>`;
     } finally {
@@ -781,13 +779,13 @@ function renderStatsPanel() {
   };
 
   // 條件一改，上次的統計結果就不能拿來標記
-  wrapper.querySelectorAll(".js-stats-status, #stats-pending-items-only").forEach((el) => {
+  wrapper.querySelectorAll(".js-stats-status").forEach((el) => {
     el.addEventListener("change", () => { markBtn.disabled = true; });
   });
 
   markBtn.addEventListener("click", async () => {
     const meta = lastStatsMeta;
-    if (!meta || !meta.pendingItemsOnly || !meta.maxItemId) return;
+    if (!meta || !meta.maxItemId) return;
     const ok = window.confirm(`確定將這次統計的 ${meta.totalQty} 件商品標記為已叫貨？\n\n這些品項會改為「已完成」，下次統計只會算到之後追加的數量。統計之後才下的新訂單不會被標記。`);
     if (!ok) return;
     markBtn.disabled = true;
@@ -806,7 +804,7 @@ function renderStatsPanel() {
         return;
       }
       await runStats();
-      markHint.textContent = `已將 ${body.updated} 筆品項標記為已叫貨。上方為目前尚未叫貨的數量。`;
+      markHint.textContent = `已將 ${Number(body.updatedQty ?? body.updated) || 0} 件商品標記為已叫貨。上方為目前尚未叫貨的數量。`;
       refreshOrders();
     } catch {
       markHint.textContent = "標記失敗，請檢查網路後再試一次。";

@@ -49,7 +49,8 @@ test("stats API aggregates across all orders server-side, excluding merged and c
   const ui = read("../public/assets/app-admin-orders.js");
   assert.ok(router.includes('"/api/admin/requirements/stats"'));
   assert.ok(route.includes("f.store_id = ?"), "must be scoped to the store");
-  assert.ok(route.includes("ri.status != 'cancelled'"));
+  assert.ok(route.includes("AND ri.status = 'pending'"), "completed (already ordered) items must never be re-counted");
+  assert.ok(!route.includes("pendingItemsOnly"), "pending-only is not optional");
   assert.ok(!route.includes('"merged"'), "merged orders are not selectable");
   assert.ok(route.includes("GROUP BY ri.product_name_snapshot, variant"));
   assert.ok(ui.includes("/api/admin/requirements/stats"), "UI must use the server-side stats API, not loaded pages");
@@ -61,12 +62,12 @@ test("mark-ordered only touches pending items counted in the last stats run", ()
   const ui = read("../public/assets/app-admin-orders.js");
   assert.ok(route.includes('request.method === "POST"'));
   assert.ok(route.includes("MAX(ri.id) AS max_item_id"), "stats must return the item id cutoff");
-  const update = route.slice(route.indexOf("UPDATE requirement_items"));
+  const update = route.slice(route.indexOf("const scope ="));
   assert.ok(update.includes("SET status = 'processed'"));
   assert.ok(update.includes("WHERE status = 'pending'"), "never re-mark cancelled items");
   assert.ok(update.includes("AND id <= ?"), "items added after the stats run must stay pending");
   assert.ok(update.includes("store_id = ?"), "must be scoped to the store");
   assert.ok(ui.includes("標記已叫貨"));
   assert.ok(ui.includes("window.confirm("), "marking must be confirmed");
-  assert.ok(ui.includes("pendingItemsOnly && totalQty > 0"), "button only enabled after a pending-only stats run");
+  assert.ok(!ui.includes("stats-pending-items-only"), "no opt-in checkbox: counting is always pending-only");
 });

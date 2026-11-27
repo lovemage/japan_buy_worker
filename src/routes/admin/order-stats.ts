@@ -1,7 +1,8 @@
 import type { RequestContext } from "../../context";
 
 // 統計小幫手：直接從資料庫加總整間店的訂單品項，不受訂單列表分頁影響。
-// 已合併的訂單（merged）品項已搬到主單，所以不算；已取消的品項也不算。
+// 已合併的訂單（merged）品項已搬到主單，所以不算。
+// 一律只算品項狀態為「待處理」的品項：標成已完成（已叫貨）或已取消的不算，避免叫貨重疊。
 const STATS_ORDER_STATUSES = ["pending", "paid", "preparing", "ordered", "shipped", "completed", "cancelled"] as const;
 
 type StatsRow = {
@@ -39,7 +40,6 @@ export async function handleAdminOrderStats(request: Request, ctx: RequestContex
   if (statuses.length === 0) {
     return jsonResponse({ ok: false, error: "請至少選擇一種訂單狀態" }, 400);
   }
-  const pendingItemsOnly = url.searchParams.get("pendingItemsOnly") === "1";
 
   const result = await ctx.db
     .prepare(
@@ -56,12 +56,11 @@ JOIN requirement_forms f ON f.id = ri.requirement_form_id
 LEFT JOIN products p ON p.id = ri.product_id
 WHERE f.store_id = ?
   AND f.status IN (SELECT value FROM json_each(?))
-  AND ri.status != 'cancelled'
-  AND (? = 0 OR ri.status = 'pending')
+  AND ri.status = 'pending'
 GROUP BY ri.product_name_snapshot, variant
 `
     )
-    .bind(ctx.storeId, JSON.stringify(statuses), pendingItemsOnly ? 1 : 0)
+    .bind(ctx.storeId, JSON.stringify(statuses))
     .all<StatsRow>();
 
   const rawRows = Array.isArray(result?.results) ? result.results : [];
@@ -75,10 +74,15 @@ GROUP BY ri.product_name_snapshot, variant
     code: row.code || "",
   }));
 
+  // 只算真的還有待處理品項的訂單
   const countResult = await ctx.db
     .prepare(
-      `SELECT COUNT(*) AS n FROM requirement_forms
-       WHERE store_id = ? AND status IN (SELECT value FROM json_each(?))`
+      `SELECT COUNT(DISTINCT f.id) AS n
+       FROM requirement_items ri
+       JOIN requirement_forms f ON f.id = ri.requirement_form_id
+       WHERE f.store_id = ?
+         AND f.status IN (SELECT value FROM json_each(?))
+         AND ri.status = 'pending'`
     )
     .bind(ctx.storeId, JSON.stringify(statuses))
     .first<{ n: number }>();
@@ -86,7 +90,6 @@ GROUP BY ri.product_name_snapshot, variant
   return jsonResponse({
     ok: true,
     statuses,
-    pendingItemsOnly,
     orderCount: Number(countResult?.n) || 0,
     maxItemId,
     rows,
@@ -111,21 +114,34 @@ async function handleMarkOrdered(request: Request, ctx: RequestContext): Promise
     return jsonResponse({ ok: false, error: "請先重新統計再標記" }, 400);
   }
 
-  const result = await ctx.db
-    .prepare(
-      `
-UPDATE requirement_items
-SET status = 'processed'
+  const scope = `
 WHERE status = 'pending'
   AND id <= ?
   AND requirement_form_id IN (
     SELECT id FROM requirement_forms
     WHERE store_id = ? AND status IN (SELECT value FROM json_each(?))
   )
-`
+`;
+  const binds = [maxItemId, ctx.storeId, JSON.stringify(statuses)];
+  // 先算件數（數量加總），讓完成訊息跟確認視窗用同一個單位
+  const qtyRow = await ctx.db
+    .prepare(`SELECT COALESCE(SUM(quantity), 0) AS qty FROM requirement_items ${scope}`)
+    .bind(...binds)
+    .first<{ qty: number }>();
+
+  const result = await ctx.db
+    .prepare(
+      `
+UPDATE requirement_items
+SET status = 'processed'
+${scope}`
     )
-    .bind(maxItemId, ctx.storeId, JSON.stringify(statuses))
+    .bind(...binds)
     .run();
 
-  return jsonResponse({ ok: true, updated: Number(result?.meta?.changes) || 0 });
+  return jsonResponse({
+    ok: true,
+    updated: Number(result?.meta?.changes) || 0,
+    updatedQty: Number(qtyRow?.qty) || 0,
+  });
 }

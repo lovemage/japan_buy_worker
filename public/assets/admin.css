@@ -1921,18 +1921,11 @@
   accent-color: var(--admin-active);
 }
 
-.stats-check-wide {
-  display: flex;
-  align-items: flex-start;
-  font-size: 13px;
+.stats-scope-note {
+  font-size: 12px;
   color: var(--admin-text-secondary);
-  margin-bottom: 14px;
-  line-height: 1.4;
-}
-
-.stats-check-wide input {
-  margin-top: 1px;
-  flex: 0 0 16px;
+  margin: 0 0 14px;
+  line-height: 1.5;
 }
 
 .stats-table .stats-variant-row td {
